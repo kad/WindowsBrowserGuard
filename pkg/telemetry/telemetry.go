@@ -18,14 +18,15 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	"go.opentelemetry.io/otel/log"
-	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/metric"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/kad/WindowsBrowserGuard/pkg/version"
 )
 
 var (
@@ -79,8 +80,32 @@ func InitTracing(cfg Config) (func(context.Context) error, error) {
 		return func(ctx context.Context) error { return nil }, nil
 	}
 
+	// Create resource with service information
+	// Individual process detectors are used instead of WithProcess() because the
+	// latter exports command-line arguments, which may contain --otlp-headers credentials.
+	res, err := resource.New(context.Background(),
+		resource.WithSchemaURL(semconv.SchemaURL),
+		resource.WithTelemetrySDK(),
+		resource.WithHost(),
+		resource.WithOS(),
+		resource.WithProcessPID(),
+		resource.WithProcessExecutableName(),
+		resource.WithProcessExecutablePath(),
+		resource.WithProcessOwner(),
+		resource.WithProcessRuntimeName(),
+		resource.WithProcessRuntimeVersion(),
+		resource.WithProcessRuntimeDescription(),
+		resource.WithFromEnv(),
+		resource.WithAttributes(
+			semconv.ServiceName("windowsbrowserguard"),
+			semconv.ServiceVersion(version.Get()),
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create resource: %w", err)
+	}
+
 	var exporter sdktrace.SpanExporter
-	var err error
 	var closeFunc = func() error { return nil }
 
 	// Determine which exporter to use
@@ -115,13 +140,6 @@ func InitTracing(cfg Config) (func(context.Context) error, error) {
 		}
 	}
 
-	// Create resource with service information
-	res := resource.NewWithAttributes(
-		semconv.SchemaURL,
-		semconv.ServiceName("windowsbrowserguard"),
-		semconv.ServiceVersion("1.0.0"),
-	)
-
 	// Create tracer provider
 	tp = sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter),
@@ -148,7 +166,7 @@ func InitTracing(cfg Config) (func(context.Context) error, error) {
 		)
 
 		// Set global logger provider
-		global.SetLoggerProvider(lp)
+		otel.SetLoggerProvider(lp)
 
 		// Get logger
 		logger = lp.Logger("windowsbrowserguard")
@@ -437,27 +455,12 @@ func emitLog(ctx context.Context, severity log.Severity, msg string, attrs ...at
 		return // Logging not initialized
 	}
 
-	// Convert attributes to log.KeyValue, preserving type information
-	logAttrs := make([]log.KeyValue, len(attrs))
-	for i, attr := range attrs {
-		switch attr.Value.Type() {
-		case attribute.INT64:
-			logAttrs[i] = log.Int(string(attr.Key), int(attr.Value.AsInt64()))
-		case attribute.FLOAT64:
-			logAttrs[i] = log.Float64(string(attr.Key), attr.Value.AsFloat64())
-		case attribute.BOOL:
-			logAttrs[i] = log.Bool(string(attr.Key), attr.Value.AsBool())
-		default:
-			logAttrs[i] = log.String(string(attr.Key), attr.Value.AsString())
-		}
-	}
-
 	// Create the log record
 	record := log.Record{}
 	record.SetTimestamp(time.Now())
 	record.SetSeverity(severity)
-	record.SetBody(log.StringValue(msg))
-	record.AddAttributes(logAttrs...)
+	record.SetBody(attribute.StringValue(msg))
+	record.AddAttributes(attrs...)
 
 	logger.Emit(ctx, record)
 }

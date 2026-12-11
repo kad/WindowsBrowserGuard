@@ -18,6 +18,7 @@ import (
 	"github.com/kad/WindowsBrowserGuard/pkg/monitor"
 	"github.com/kad/WindowsBrowserGuard/pkg/registry"
 	"github.com/kad/WindowsBrowserGuard/pkg/telemetry"
+	"github.com/kad/WindowsBrowserGuard/pkg/version"
 )
 
 var extensionIndex *registry.ExtensionPathIndex
@@ -71,6 +72,7 @@ func main() {
 		Use:          "WindowsBrowserGuard",
 		Short:        "Monitor and block forced browser extension policies via Windows Registry",
 		SilenceUsage: true,
+		Version:      version.Get(),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Load config file; CLI flags override config file values.
 			fileCfg, err := loadFileConfig(configFile)

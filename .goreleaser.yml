@@ -29,9 +29,7 @@ builds:
 
     ldflags:
       - -s -w
-      - -X main.version={{.Version}}
-      - -X main.commit={{.Commit}}
-      - -X main.date={{.Date}}
+      - -X github.com/kad/WindowsBrowserGuard/pkg/version.Version={{.Version}}
 
 archives:
   - id: default
