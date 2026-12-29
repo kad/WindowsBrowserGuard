@@ -100,6 +100,7 @@ func PrintDiff(ctx context.Context, oldState, newState *registry.RegState, keyPa
 			if detection.IsFirefoxExtensionSettingsJSON(name) {
 				blockFirefoxJSONInstalls(ctx, keyPath, name, newState, canWrite, extensionIndex)
 			}
+			removeChromiumForcedSettings(ctx, keyPath, name, newState, canWrite, extensionIndex)
 
 			if detection.IsChromeExtensionForcelist(name) {
 				telemetry.Printf(ctx, "  ⚠️  DETECTED Chrome ExtensionInstallForcelist VALUE - PROCESSING...\n")
@@ -176,7 +177,7 @@ func PrintDiff(ctx context.Context, oldState, newState *registry.RegState, keyPa
 			}
 
 			if detection.IsFirefoxExtensionSettings(name) && pathutils.Contains(name, "installation_mode") {
-				if newVal.Data == "force_installed" || newVal.Data == "normal_installed" {
+				if detection.IsUnwantedInstall(detection.ExtractFirefoxExtensionID(name), newVal.Data) {
 					telemetry.Printf(ctx, "  ⚠️  DETECTED Firefox extension install policy - PROCESSING...\n")
 
 					if !admin.IsAdmin() {
@@ -295,6 +296,70 @@ func blockFirefoxJSONInstalls(ctx context.Context, keyPath, valuePath string, st
 	return true
 }
 
+// removeChromiumForcedSettings blocks extensions force-installed through
+// ExtensionSettings, removes the forcing entries and reports whether any were found.
+func removeChromiumForcedSettings(ctx context.Context, keyPath, valuePath string, state *registry.RegState, canWrite bool, extensionIndex *registry.ExtensionPathIndex) bool {
+	value, ok := state.Values[valuePath]
+	if !ok {
+		return false
+	}
+	found, err := detection.ChromiumForcedSettings(valuePath, value.Data)
+	if err != nil {
+		telemetry.Printf(ctx, "  ⚠️  %v\n", err)
+	}
+	if len(found.IDs) == 0 {
+		return false
+	}
+
+	blocklistPath := pathutils.BuildPath(found.BrowserPath, "ExtensionInstallBlocklist")
+	allowlistPath := pathutils.BuildPath(found.BrowserPath, "ExtensionInstallAllowlist")
+	browser := strings.ToLower(detection.GetBrowserFromPath(valuePath))
+
+	for _, id := range found.IDs {
+		telemetry.Printf(ctx, "  ⚠️  DETECTED forced install in %s: %s\n", valuePath, id)
+		if err := registry.AddToBlocklist(keyPath, blocklistPath, id, !canWrite); err != nil {
+			telemetry.Printf(ctx, "  ⚠️  Failed to add to blocklist: %v\n", err)
+		} else if canWrite {
+			state.Subkeys[blocklistPath] = true
+			telemetry.RecordExtensionBlocked(ctx, browser, id)
+		}
+		if err := registry.RemoveFromAllowlist(keyPath, allowlistPath, id, !canWrite); err != nil {
+			telemetry.Printf(ctx, "  ⚠️  Failed to remove from allowlist: %v\n", err)
+		}
+		registry.RemoveExtensionSettingsForID(keyPath, id, !canWrite, state, extensionIndex)
+	}
+
+	switch {
+	case found.DeleteKey != "":
+		err = registry.DeleteRegistryKeyRecursive(keyPath, found.DeleteKey, !canWrite)
+	case found.Remaining != "":
+		err = registry.SetStringValue(keyPath, valuePath, value.Type, found.Remaining, !canWrite)
+	default:
+		err = registry.DeleteValue(keyPath, valuePath, !canWrite)
+	}
+	if err != nil {
+		telemetry.Printf(ctx, "  ❌ Failed to remove forced install setting: %v\n", err)
+		return true
+	}
+	if !canWrite {
+		return true
+	}
+
+	telemetry.Printf(ctx, "  ✓ Removed forced install setting: %s\n", valuePath)
+	switch {
+	case found.DeleteKey != "":
+		delete(state.Subkeys, found.DeleteKey)
+		delete(state.Values, valuePath)
+		registry.RemoveSubtreeFromState(state, found.DeleteKey)
+	case found.Remaining != "":
+		value.Data = found.Remaining
+		state.Values[valuePath] = value
+	default:
+		delete(state.Values, valuePath)
+	}
+	return true
+}
+
 // ProcessExistingPolicies scans for and processes existing extension install policies
 func ProcessExistingPolicies(ctx context.Context, keyPath string, state *registry.RegState, canWrite bool, extensionIndex *registry.ExtensionPathIndex) {
 	ctx, span := telemetry.StartSpan(ctx, "monitor.ProcessExistingPolicies",
@@ -403,8 +468,12 @@ func ProcessExistingPolicies(ctx context.Context, keyPath string, state *registr
 			hasExistingPolicies = true
 		}
 
+		if removeChromiumForcedSettings(ctx, keyPath, valuePath, state, canWrite, extensionIndex) {
+			hasExistingPolicies = true
+		}
+
 		if detection.IsFirefoxExtensionSettings(valuePath) && pathutils.Contains(valuePath, "installation_mode") {
-			if value.Data == "force_installed" || value.Data == "normal_installed" {
+			if detection.IsUnwantedInstall(detection.ExtractFirefoxExtensionID(valuePath), value.Data) {
 				hasExistingPolicies = true
 				telemetry.Printf(ctx, "\n[EXISTING FIREFOX POLICY DETECTED]\n")
 				telemetry.Printf(ctx, "Path: %s\n", valuePath)

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/kad/WindowsBrowserGuard/pkg/admin"
+	"github.com/kad/WindowsBrowserGuard/pkg/detection"
 	"github.com/kad/WindowsBrowserGuard/pkg/monitor"
 	"github.com/kad/WindowsBrowserGuard/pkg/registry"
 	"github.com/kad/WindowsBrowserGuard/pkg/telemetry"
@@ -31,6 +32,8 @@ type fileConfig struct {
 	LogPath      string `json:"LogPath"`
 	DryRun       bool   `json:"DryRun"`
 	Quiet        bool   `json:"Quiet"`
+
+	NormalInstallExceptions []string `json:"NormalInstallExceptions"`
 }
 
 // loadFileConfig reads config from path. If path is empty it looks for
@@ -94,6 +97,7 @@ func main() {
 			if !cmd.Flags().Changed("quiet") && fileCfg.Quiet {
 				quiet = true
 			}
+			detection.SetNormalInstallExceptions(fileCfg.NormalInstallExceptions)
 			return runApp(dryRun, quiet, logFilePath, traceFile, otlpURL, otlpHeaders)
 		},
 	}

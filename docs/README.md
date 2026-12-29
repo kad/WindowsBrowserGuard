@@ -5,6 +5,7 @@ A Windows registry monitoring tool that automatically detects and blocks unwante
 ## Features
 
 - **Real-time Registry Monitoring**: Watches `HKLM\SOFTWARE\Policies` for changes recursively
+- **ExtensionSettings Protection**: Treats both `force_installed` and `normal_installed` as unwanted. In Chromium-based browsers the ID is added to the blocklist and the setting is removed; in Firefox the entry is changed to `blocked`. IDs listed in `NormalInstallExceptions` in `config.json` are allowed as `normal_installed` (not as `force_installed`); upgrading with `Install.ps1` keeps this and your other settings
 - **Chrome Extension Protection**: Detects `ExtensionInstallForcelist` policies, extracts extension IDs, adds them to `ExtensionInstallBlocklist`, then removes the forcelist entry
 - **Firefox Extension Protection**: Detects Firefox `ExtensionSettings` force install policies, creates blocklist entries with `installation_mode = "blocked"`, then removes the install policy
 - **Detailed Change Tracking**: Shows exactly what changed (added/modified/removed keys and values)
@@ -301,6 +302,7 @@ A Windows registry monitoring tool that automatically detects and blocks unwante
 ## Features
 
 - **Real-time Registry Monitoring**: Watches `HKLM\SOFTWARE\Policies` for changes recursively
+- **ExtensionSettings Protection**: Treats both `force_installed` and `normal_installed` as unwanted. In Chromium-based browsers the ID is added to the blocklist and the setting is removed; in Firefox the entry is changed to `blocked`. IDs listed in `NormalInstallExceptions` in `config.json` are allowed as `normal_installed` (not as `force_installed`); upgrading with `Install.ps1` keeps this and your other settings
 - **Chrome Extension Protection**: Detects `ExtensionInstallForcelist` policies, extracts extension IDs, adds them to `ExtensionInstallBlocklist`, then removes the forcelist entry
 - **Firefox Extension Protection**: Detects Firefox `ExtensionSettings` force install policies, creates blocklist entries with `installation_mode = "blocked"`, then removes the install policy
 - **Detailed Change Tracking**: Shows exactly what changed (added/modified/removed keys and values)

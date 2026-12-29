@@ -18,5 +18,8 @@
   "_DryRun_comment": "Read-only mode — detect and log without making registry changes",
 
   "Quiet": false,
-  "_Quiet_comment": "Suppress stdout; send logs to OTLP/log-file only"
+  "_Quiet_comment": "Suppress stdout; send logs to OTLP/log-file only",
+
+  "NormalInstallExceptions": [],
+  "_NormalInstallExceptions_comment": "Extension IDs left alone when a policy sets them to normal_installed. force_installed and forcelist entries are still removed"
 }

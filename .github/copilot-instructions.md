@@ -22,7 +22,7 @@ Binary: `WindowsBrowserGuard.exe`
 ## Key conventions
 - **Logging**: always use `telemetry.Printf`/`Println` (not `fmt`). They fan out to stdout, log file, and OTel logs.
 - **Registry close errors**: always wrap defers — `defer func() { _ = windows.RegCloseKey(h) }()`
-- **Config file**: `config.json` next to exe (auto-detected via `os.Executable`). Fields: `OTLPEndpoint`, `OTLPHeaders`, `LogPath`, `DryRun`, `Quiet`. CLI flags override.
+- **Config file**: `config.json` next to exe (auto-detected via `os.Executable`). Fields: `OTLPEndpoint`, `OTLPHeaders`, `LogPath`, `DryRun`, `Quiet`, `NormalInstallExceptions` (config only). CLI flags override.
 - **OTLP URL schemes**: `grpc://` `grpcs://` `http://` `https://` — parsed in `pkg/telemetry/endpoint.go`.
 - **Lint**: `golangci-lint run ./...` must pass. Config in `.golangci.yml`. gosec G103/G115/G204/G302/G304 are excluded (intentional Windows syscall usage).
 - **Build**: `.\build.ps1` (clean → vet → lint → build).

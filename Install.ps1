@@ -74,16 +74,22 @@ if (-not $Unattended) {
 # ── Detect existing installation ─────────────────────────────────────────────
 $isUpgrade = Test-Path (Join-Path $InstallPath "WindowsBrowserGuard.exe")
 $prevOTLP  = ""
+$config    = [pscustomobject]@{}   # existing settings are carried over on upgrade
 
 if ($isUpgrade) {
     Write-Host "⚙️  Existing installation detected — upgrading..." -ForegroundColor Yellow
 
-    # Load previous OTLP setting to preserve it
+    # Load previous settings to preserve them
     if (Test-Path $configFile) {
         try {
-            $prev = Get-Content $configFile -Raw | ConvertFrom-Json
-            if ($prev.OTLPEndpoint) { $prevOTLP = $prev.OTLPEndpoint }
-        } catch { }
+            $prev = Get-Content $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($prev) { $config = $prev }
+            if ($config.PSObject.Properties['OTLPEndpoint']) { $prevOTLP = [string]$config.OTLPEndpoint }
+            if ($config.PSObject.Properties['LogPath'] -and $config.LogPath) { $logFile = $config.LogPath }
+        } catch {
+            Copy-Item $configFile "$configFile.bak" -Force
+            Write-Host "⚠️  Could not read existing config; saved a copy to $configFile.bak" -ForegroundColor Yellow
+        }
     }
 
     if (-not $Unattended) {
@@ -177,13 +183,21 @@ if ($otlpEndpoint) {
 }
 
 # ── Save config ───────────────────────────────────────────────────────────────
-@{
+$installerSettings = [ordered]@{
     InstallPath  = $InstallPath
     Version      = $version
     OTLPEndpoint = $otlpEndpoint
     LogPath      = $logFile
     TaskName     = $taskName
-} | ConvertTo-Json | Set-Content $configFile -Force
+}
+foreach ($entry in $installerSettings.GetEnumerator()) {
+    $config | Add-Member -NotePropertyName $entry.Key -NotePropertyValue $entry.Value -Force
+}
+if (-not $config.PSObject.Properties['NormalInstallExceptions']) {
+    $config | Add-Member -NotePropertyName NormalInstallExceptions -NotePropertyValue @()
+}
+# UTF-8 without BOM: the Go JSON parser rejects a BOM
+[System.IO.File]::WriteAllText($configFile, (ConvertTo-Json -InputObject $config -Depth 10))
 Write-Host "  ✓ Config saved: $configFile" -ForegroundColor Green
 
 # ── Scheduled task ────────────────────────────────────────────────────────────

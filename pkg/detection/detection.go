@@ -127,7 +127,7 @@ func BlockFirefoxForcedInstalls(data string) (string, []string, error) {
 	}
 	var ids []string
 	for id, mode := range modes {
-		if mode == "force_installed" || mode == "normal_installed" {
+		if IsUnwantedInstall(id, mode) {
 			settings[id] = json.RawMessage(`{"installation_mode":"blocked"}`)
 			ids = append(ids, id)
 		}
@@ -140,6 +140,108 @@ func BlockFirefoxForcedInstalls(data string) (string, []string, error) {
 		return "", nil, fmt.Errorf("encoding Firefox ExtensionSettings: %w", err)
 	}
 	return string(updated), ids, nil
+}
+
+var normalInstallExceptions map[string]bool
+
+// SetNormalInstallExceptions sets the extension IDs that are tolerated when a
+// policy installs them as normal_installed. Call it before monitoring starts.
+func SetNormalInstallExceptions(ids []string) {
+	normalInstallExceptions = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		normalInstallExceptions[strings.ToLower(strings.TrimSpace(id))] = true
+	}
+}
+
+// IsUnwantedInstall reports whether an installation_mode pushes the extension in
+// a way that must be removed. Exceptions never apply to force_installed.
+func IsUnwantedInstall(id, mode string) bool {
+	switch mode {
+	case "force_installed":
+		return true
+	case "normal_installed":
+		return !normalInstallExceptions[strings.ToLower(id)]
+	}
+	return false
+}
+
+// ForcedSettings describes force_installed and normal_installed entries found
+// in a Chromium ExtensionSettings policy and how to remove them.
+type ForcedSettings struct {
+	BrowserPath string   // browser policy key, e.g. "Google\Chrome"
+	IDs         []string // force-installed extension IDs
+	DeleteKey   string   // key to delete (subkey layout)
+	Remaining   string   // JSON to keep in the value; empty means delete the value
+}
+
+// ChromiumForcedSettings inspects one registry value for pushed-install
+// entries. All three layouts are recognised: a JSON value named
+// ExtensionSettings, a JSON value per ID under the ExtensionSettings key, and
+// an installation_mode value under ExtensionSettings\{id}. Firefox is excluded.
+func ChromiumForcedSettings(path, data string) (ForcedSettings, error) {
+	var found ForcedSettings
+	parts := pathutils.SplitPath(path)
+	n := len(parts)
+
+	at := -1
+	for i := n - 1; i >= 0 && i >= n-3; i-- {
+		if strings.EqualFold(parts[i], "ExtensionSettings") {
+			at = i
+			break
+		}
+	}
+	if at < 0 || pathutils.HasPathComponent(path, "Firefox") {
+		return found, nil
+	}
+	found.BrowserPath = strings.Join(parts[:at], "\\")
+
+	// Entry keys may list several comma-separated IDs.
+	addIDs := func(key, mode string) bool {
+		added := false
+		for _, id := range strings.Split(key, ",") {
+			if id = strings.TrimSpace(id); ValidateExtensionID(id) && IsUnwantedInstall(id, mode) {
+				found.IDs = append(found.IDs, id)
+				added = true
+			}
+		}
+		return added
+	}
+	modeOf := func(raw []byte) string {
+		var entry struct {
+			Mode string `json:"installation_mode"`
+		}
+		if json.Unmarshal(raw, &entry) != nil {
+			return ""
+		}
+		return entry.Mode
+	}
+
+	switch n - at {
+	case 3:
+		if strings.EqualFold(parts[n-1], "installation_mode") && addIDs(parts[at+1], data) {
+			found.DeleteKey = strings.Join(parts[:n-1], "\\")
+		}
+	case 2:
+		addIDs(parts[n-1], modeOf([]byte(data)))
+	case 1:
+		var settings map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(strings.ReplaceAll(data, "\x00", "\n")), &settings); err != nil {
+			return found, fmt.Errorf("parsing %s: %w", path, err)
+		}
+		for key, raw := range settings {
+			if addIDs(key, modeOf(raw)) {
+				delete(settings, key)
+			}
+		}
+		if len(found.IDs) > 0 && len(settings) > 0 {
+			remaining, err := json.Marshal(settings)
+			if err != nil {
+				return found, fmt.Errorf("encoding %s: %w", path, err)
+			}
+			found.Remaining = string(remaining)
+		}
+	}
+	return found, nil
 }
 
 // IsChromeExtensionForcelist checks if a path is a Chrome forcelist path

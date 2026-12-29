@@ -581,6 +581,27 @@ func SetStringValue(baseKeyPath, valuePath string, valueType uint32, data string
 	return key.SetStringValue(name, data)
 }
 
+// DeleteValue removes a single registry value.
+func DeleteValue(baseKeyPath, valuePath string, dryRun bool) error {
+	fullPath := pathutils.BuildPath(baseKeyPath, valuePath)
+	if dryRun {
+		fmt.Printf("  [DRY-RUN] Would delete registry value: HKLM\\%s\n", fullPath)
+		return nil
+	}
+
+	keyPath, ok := pathutils.GetParentPath(fullPath)
+	if !ok {
+		return fmt.Errorf("invalid value path: %s", fullPath)
+	}
+	key, err := winreg.OpenKey(winreg.LOCAL_MACHINE, keyPath, winreg.SET_VALUE)
+	if err != nil {
+		return fmt.Errorf("error opening key: %w", err)
+	}
+	defer func() { _ = key.Close() }()
+
+	return key.DeleteValue(pathutils.GetKeyName(fullPath))
+}
+
 func RemoveFromAllowlist(baseKeyPath, allowlistPath, extensionID string, dryRun bool) error {
 	if dryRun {
 		fmt.Printf("  [DRY-RUN] Would remove from allowlist: %s\n", extensionID)
