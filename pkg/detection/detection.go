@@ -1,9 +1,11 @@
 package detection
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"syscall"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 
@@ -60,10 +62,84 @@ func FormatRegValue(valueType uint32, data []byte) string {
 			return fmt.Sprintf("0x%016x", uint64(data[0])|uint64(data[1])<<8|uint64(data[2])<<16|uint64(data[3])<<24|
 				uint64(data[4])<<32|uint64(data[5])<<40|uint64(data[6])<<48|uint64(data[7])<<56)
 		}
-	case windows.REG_BINARY, windows.REG_MULTI_SZ:
+	case windows.REG_MULTI_SZ:
+		u16 := make([]uint16, len(data)/2)
+		for i := range u16 {
+			u16[i] = uint16(data[i*2]) | uint16(data[i*2+1])<<8
+		}
+		return strings.TrimRight(string(utf16.Decode(u16)), "\x00")
+	case windows.REG_BINARY:
 		return fmt.Sprintf("%d bytes", len(data))
 	}
 	return fmt.Sprintf("Unknown type %d", valueType)
+}
+
+// IsFirefoxExtensionSettingsJSON reports whether path is the Firefox
+// ExtensionSettings value that holds the whole policy as a JSON document.
+func IsFirefoxExtensionSettingsJSON(path string) bool {
+	parts := pathutils.SplitPath(path)
+	n := len(parts)
+	return n >= 2 && strings.EqualFold(parts[n-2], "Firefox") && strings.EqualFold(parts[n-1], "ExtensionSettings")
+}
+
+// parseFirefoxSettings decodes the JSON policy. REG_MULTI_SZ data arrives as
+// newline-separated lines, which is still valid JSON.
+func parseFirefoxSettings(data string) (map[string]json.RawMessage, map[string]string, error) {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.ReplaceAll(data, "\x00", "\n")), &settings); err != nil {
+		return nil, nil, fmt.Errorf("parsing Firefox ExtensionSettings: %w", err)
+	}
+	modes := make(map[string]string, len(settings))
+	for id, raw := range settings {
+		var entry struct {
+			Mode string `json:"installation_mode"`
+		}
+		// "*" is the default rule rather than an extension.
+		if id != "*" && json.Unmarshal(raw, &entry) == nil {
+			modes[id] = entry.Mode
+		}
+	}
+	return settings, modes, nil
+}
+
+// FirefoxBlockedIDs returns the extension IDs blocked by the JSON policy.
+func FirefoxBlockedIDs(data string) ([]string, error) {
+	_, modes, err := parseFirefoxSettings(data)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for id, mode := range modes {
+		if mode == "blocked" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// BlockFirefoxForcedInstalls rewrites every force_installed or normal_installed
+// entry of the JSON policy to blocked, leaving other entries untouched.
+// It returns the new JSON and the IDs that were blocked (none if unchanged).
+func BlockFirefoxForcedInstalls(data string) (string, []string, error) {
+	settings, modes, err := parseFirefoxSettings(data)
+	if err != nil {
+		return "", nil, err
+	}
+	var ids []string
+	for id, mode := range modes {
+		if mode == "force_installed" || mode == "normal_installed" {
+			settings[id] = json.RawMessage(`{"installation_mode":"blocked"}`)
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return data, nil, nil
+	}
+	updated, err := json.Marshal(settings)
+	if err != nil {
+		return "", nil, fmt.Errorf("encoding Firefox ExtensionSettings: %w", err)
+	}
+	return string(updated), ids, nil
 }
 
 // IsChromeExtensionForcelist checks if a path is a Chrome forcelist path

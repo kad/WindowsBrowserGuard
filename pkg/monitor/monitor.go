@@ -67,6 +67,11 @@ func PrintDiff(ctx context.Context, oldState, newState *registry.RegState, keyPa
 
 	hasChanges := false
 
+	// Settings added since startup must be known before they can be removed.
+	if extensionIndex != nil {
+		extensionIndex.BuildFromState(newState)
+	}
+
 	for name := range newState.Subkeys {
 		if !oldState.Subkeys[name] {
 			telemetry.Printf(ctx, "[SUBKEY ADDED] %s\n", name)
@@ -82,9 +87,19 @@ func PrintDiff(ctx context.Context, oldState, newState *registry.RegState, keyPa
 
 	for name, newVal := range newState.Values {
 		oldVal, exists := oldState.Values[name]
-		if !exists {
-			telemetry.Printf(ctx, "[VALUE ADDED] %s = %s (type: %d)\n", name, newVal.Data, newVal.Type)
+		if !exists || oldVal.Data != newVal.Data || oldVal.Type != newVal.Type {
+			if !exists {
+				telemetry.Printf(ctx, "[VALUE ADDED] %s = %s (type: %d)\n", name, newVal.Data, newVal.Type)
+			} else {
+				telemetry.Printf(ctx, "[VALUE CHANGED] %s\n", name)
+				telemetry.Printf(ctx, "  Old: %s (type: %d)\n", oldVal.Data, oldVal.Type)
+				telemetry.Printf(ctx, "  New: %s (type: %d)\n", newVal.Data, newVal.Type)
+			}
 			hasChanges = true
+
+			if detection.IsFirefoxExtensionSettingsJSON(name) {
+				blockFirefoxJSONInstalls(ctx, keyPath, name, newState, canWrite, extensionIndex)
+			}
 
 			if detection.IsChromeExtensionForcelist(name) {
 				telemetry.Printf(ctx, "  ⚠️  DETECTED Chrome ExtensionInstallForcelist VALUE - PROCESSING...\n")
@@ -230,11 +245,6 @@ func PrintDiff(ctx context.Context, oldState, newState *registry.RegState, keyPa
 					}
 				}
 			}
-		} else if oldVal.Data != newVal.Data || oldVal.Type != newVal.Type {
-			telemetry.Printf(ctx, "[VALUE CHANGED] %s\n", name)
-			telemetry.Printf(ctx, "  Old: %s (type: %d)\n", oldVal.Data, oldVal.Type)
-			telemetry.Printf(ctx, "  New: %s (type: %d)\n", newVal.Data, newVal.Type)
-			hasChanges = true
 		}
 	}
 
@@ -251,6 +261,38 @@ func PrintDiff(ctx context.Context, oldState, newState *registry.RegState, keyPa
 
 	telemetry.Println(ctx, "======================================")
 	fmt.Println()
+}
+
+// blockFirefoxJSONInstalls blocks forced installs declared in the Firefox
+// ExtensionSettings JSON value and reports whether any were found.
+func blockFirefoxJSONInstalls(ctx context.Context, keyPath, valuePath string, state *registry.RegState, canWrite bool, extensionIndex *registry.ExtensionPathIndex) bool {
+	value := state.Values[valuePath]
+	updated, ids, err := detection.BlockFirefoxForcedInstalls(value.Data)
+	if err != nil {
+		telemetry.Printf(ctx, "  ⚠️  %v\n", err)
+		return false
+	}
+	if len(ids) == 0 {
+		return false
+	}
+
+	for _, id := range ids {
+		telemetry.Printf(ctx, "  ⚠️  DETECTED Firefox forced install: %s\n", id)
+	}
+	if err := registry.SetStringValue(keyPath, valuePath, value.Type, updated, !canWrite); err != nil {
+		telemetry.Printf(ctx, "  ❌ Failed to block Firefox extensions: %v\n", err)
+		return true
+	}
+	if canWrite {
+		telemetry.Printf(ctx, "  ✓ Blocked %d Firefox extension(s)\n", len(ids))
+		value.Data = updated
+		state.Values[valuePath] = value
+	}
+	for _, id := range ids {
+		telemetry.RecordExtensionBlocked(ctx, "firefox", id)
+		registry.RemoveExtensionSettingsForID(keyPath, id, !canWrite, state, extensionIndex)
+	}
+	return true
 }
 
 // ProcessExistingPolicies scans for and processes existing extension install policies
@@ -354,6 +396,11 @@ func ProcessExistingPolicies(ctx context.Context, keyPath string, state *registr
 					}
 				}
 			}
+		}
+
+		if detection.IsFirefoxExtensionSettingsJSON(valuePath) &&
+			blockFirefoxJSONInstalls(ctx, keyPath, valuePath, state, canWrite, extensionIndex) {
+			hasExistingPolicies = true
 		}
 
 		if detection.IsFirefoxExtensionSettings(valuePath) && pathutils.Contains(valuePath, "installation_mode") {
@@ -749,6 +796,17 @@ func GetBlockedExtensionIDs(ctx context.Context, keyPath string, state *registry
 	}
 
 	for valuePath, value := range state.Values {
+		if detection.IsFirefoxExtensionSettingsJSON(valuePath) {
+			ids, err := detection.FirefoxBlockedIDs(value.Data)
+			if err != nil {
+				telemetry.Printf(ctx, "  ⚠️  %v\n", err)
+			}
+			for _, id := range ids {
+				telemetry.Printf(ctx, "  🦊 Firefox blocked: %s\n", id)
+				blockedIDs[id] = true
+			}
+		}
+
 		if detection.IsFirefoxExtensionSettings(valuePath) &&
 			pathutils.Contains(valuePath, "installation_mode") &&
 			value.Data == "blocked" {
@@ -846,19 +904,20 @@ func WatchRegistryChanges(ctx context.Context, hKey windows.Handle, keyPath stri
 		if status == windows.WAIT_OBJECT_0 {
 			telemetry.AddEvent(ctx, "registry-change-detected")
 
+			// Re-arm before capturing so writes made while processing are not missed.
+			err = windows.RegNotifyChangeKeyValue(hKey, true, windows.REG_NOTIFY_CHANGE_NAME|windows.REG_NOTIFY_CHANGE_LAST_SET, event, true)
+			if err != nil {
+				telemetry.Println(ctx, "Error re-arming registry notification:", err)
+				telemetry.RecordError(ctx, err)
+				return
+			}
+
 			newState, err := CaptureRegistryState(ctx, hKey, keyPath)
 			if err != nil {
 				telemetry.Println(ctx, "Error capturing new state:", err)
 			} else {
 				PrintDiff(ctx, previousState, newState, keyPath, canWrite, extensionIndex)
 				previousState = newState
-			}
-
-			err = windows.RegNotifyChangeKeyValue(hKey, true, windows.REG_NOTIFY_CHANGE_NAME|windows.REG_NOTIFY_CHANGE_LAST_SET, event, true)
-			if err != nil {
-				telemetry.Println(ctx, "Error re-arming registry notification:", err)
-				telemetry.RecordError(ctx, err)
-				return
 			}
 		}
 	}

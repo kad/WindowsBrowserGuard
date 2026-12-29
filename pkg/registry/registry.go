@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	winreg "golang.org/x/sys/windows/registry"
 
 	"github.com/kad/WindowsBrowserGuard/pkg/buffers"
 	"github.com/kad/WindowsBrowserGuard/pkg/detection"
@@ -555,6 +556,31 @@ func BlockFirefoxExtension(baseKeyPath, extensionID string, dryRun bool) error {
 	return nil
 }
 
+// SetStringValue overwrites a REG_SZ or REG_MULTI_SZ value of an existing key.
+func SetStringValue(baseKeyPath, valuePath string, valueType uint32, data string, dryRun bool) error {
+	fullPath := pathutils.BuildPath(baseKeyPath, valuePath)
+	if dryRun {
+		fmt.Printf("  [DRY-RUN] Would update registry value: HKLM\\%s\n", fullPath)
+		return nil
+	}
+
+	keyPath, ok := pathutils.GetParentPath(fullPath)
+	if !ok {
+		return fmt.Errorf("invalid value path: %s", fullPath)
+	}
+	key, err := winreg.OpenKey(winreg.LOCAL_MACHINE, keyPath, winreg.SET_VALUE)
+	if err != nil {
+		return fmt.Errorf("error opening key: %w", err)
+	}
+	defer func() { _ = key.Close() }()
+
+	name := pathutils.GetKeyName(fullPath)
+	if valueType == windows.REG_MULTI_SZ {
+		return key.SetStringsValue(name, []string{data})
+	}
+	return key.SetStringValue(name, data)
+}
+
 func RemoveFromAllowlist(baseKeyPath, allowlistPath, extensionID string, dryRun bool) error {
 	if dryRun {
 		fmt.Printf("  [DRY-RUN] Would remove from allowlist: %s\n", extensionID)
@@ -716,6 +742,10 @@ func RemoveExtensionSettingsForID(baseKeyPath, extensionID string, dryRun bool, 
 	fmt.Printf("  🗑️  Found %d setting path(s) to remove\n", len(settingsToRemove))
 
 	for settingsPath := range settingsToRemove {
+		// Deleting an ancestor already removes this key.
+		if hasAncestor(settingsToRemove, settingsPath) {
+			continue
+		}
 		fmt.Printf("  🗑️  Deleting extension settings: %s\n", settingsPath)
 		err := DeleteRegistryKeyRecursive(baseKeyPath, settingsPath, dryRun)
 		if err != nil {
@@ -729,6 +759,15 @@ func RemoveExtensionSettingsForID(baseKeyPath, extensionID string, dryRun bool, 
 			}
 		}
 	}
+}
+
+func hasAncestor(paths map[string]bool, path string) bool {
+	for parent, ok := pathutils.GetParentPath(path); ok; parent, ok = pathutils.GetParentPath(parent) {
+		if paths[parent] {
+			return true
+		}
+	}
+	return false
 }
 
 func RemoveSubtreeFromState(state *RegState, prefix string) {
